@@ -15,8 +15,8 @@
 # notarised, which is why this lives in its own tap rather than homebrew/cask.
 
 cask "mic-enhancer" do
-  version "0.1.0"
-  sha256 "7aa1843e18dabe628ee9945fc0c89c3e3b8a576a26dace33dadfb1650b0acba8"
+  version "0.1.1"
+  sha256 "04097cd87605058309f584a20697a901cfe3c56269ee6813544ce0e4d104e57e"
 
   url "https://github.com/dmytro-yevs/mic-enhancer/releases/download/v#{version}/MicEnhancer-v#{version}-macos-arm64.zip"
   name "Mic Enhancer"
