@@ -1,0 +1,95 @@
+name: sync-cask
+
+# Mirrors the cask from the newest release of the main repository into this tap.
+#
+# The cask checked in to the main repository is a template (version 0.0.0 and
+# an all-zero sha256), so it is never copied from a branch. Each release carries
+# the stamped cask, mic-enhancer.rb, as an asset; that is what this reads.
+# Nothing here needs a cross-repository token: the assets are public and this
+# repository's own GITHUB_TOKEN is enough to push here.
+
+on:
+  repository_dispatch:
+    types: [release-published]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
+
+permissions:
+  contents: write
+  # Re-enables this workflow on every run (last step).
+  actions: write
+
+env:
+  UPSTREAM: dmytro-yevs/mic-enhancer
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Take the cask from the newest release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          # Drafts are excluded because their assets are not public.
+          tag="$(gh release list --repo "$UPSTREAM" --limit 20 \
+                   --json tagName,isDraft \
+                   --jq '[.[] | select(.isDraft | not)][0].tagName')"
+          if [[ -z "$tag" ]]; then
+            echo "::notice::the upstream repository has published no release yet"
+            exit 0
+          fi
+          echo "Newest release: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          rm -rf incoming && mkdir -p incoming
+          gh release download "$tag" --repo "$UPSTREAM" --dir incoming \
+            --pattern 'mic-enhancer.rb'
+
+      - name: Refuse a cask that cannot install
+        if: steps.release.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          version="$(awk -F'"' '/^[[:space:]]*version[[:space:]]+"/ {print $2; exit}' incoming/mic-enhancer.rb)"
+          sha="$(awk -F'"' '/^[[:space:]]*sha256[[:space:]]+"/ {print $2; exit}' incoming/mic-enhancer.rb)"
+
+          # A tap serving a 404 is worse than a tap that is stale.
+          if [[ "$version" == "0.0.0" || "$sha" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
+            echo "::error::the release carries the unstamped template (version=$version)"
+            exit 1
+          fi
+          echo "Publishing $version"
+
+      - name: Commit and push
+        if: steps.release.outputs.tag != ''
+        run: |
+          set -euo pipefail
+          mkdir -p Casks
+          cp incoming/mic-enhancer.rb Casks/mic-enhancer.rb
+          rm -rf incoming
+
+          git add Casks/mic-enhancer.rb
+          if git diff --cached --quiet; then
+            echo "Tap already up to date."
+            exit 0
+          fi
+
+          version="$(awk -F'"' '/^[[:space:]]*version[[:space:]]+"/ {print $2; exit}' Casks/mic-enhancer.rb)"
+          git config user.name  'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore(tap): publish ${version}"
+          git push
+
+      # GitHub disables scheduled workflows after 60 days without repository
+      # activity, and this tap only changes when there is a release. Enabling
+      # the workflow from each run keeps the schedule alive.
+      - name: Keep the schedule enabled
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/sync.yml/enable"
